@@ -1,0 +1,102 @@
+Question 1: Calculate mean cleanliness score by property type
+
+// Keep only property types with average cleanliness > 9.5, highest first
+db.listingsAndReviews.aggregate([
+
+  { $match: { "review_scores.review_scores_cleanliness": { $exists: true, $ne: null } } },
+
+  { $group: {
+      _id: "$property_type",
+      avgCleanliness: { $avg: "$review_scores.review_scores_cleanliness" }
+  }},
+
+  { $match: { avgCleanliness: { $gt: 9.5 } } },
+
+  { $sort: { avgCleanliness: -1 } },
+
+  { $project: {
+      _id: 0,
+      propertyType: "$_id",
+      avgCleanliness: { $round: ["$avgCleanliness", 2] }
+  }}
+])
+
+[][][][][]][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]
+Question 2: Rank my preferred holiday stays and return top 5
+
+db.listingsAndReviews.aggregate([
+  // Narrow down to listings that have core review metrics plus practical stay criteria
+  { $match: {
+      "review_scores.review_scores_cleanliness": { $exists: true, $ne: null },
+      "review_scores.review_scores_location": { $exists: true, $ne: null },
+      "review_scores.review_scores_value": { $exists: true, $ne: null },
+      "bedrooms": { $gte: 1 },
+      "price": { $gt: 0 }
+  }},
+  // Build a custom score from 3 review dimensions:
+  // - location has the strongest influence (holiday experience)
+  // - cleanliness remains important (comfort/trust)
+  // - value keeps cost-efficiency in mind
+  { $addFields: {
+      myScore: {
+        $round: [
+          { $add: [
+            { $multiply: ["$review_scores.review_scores_location", 0.4] },
+            { $multiply: ["$review_scores.review_scores_cleanliness", 0.35] },
+            { $multiply: ["$review_scores.review_scores_value", 0.25] }
+          ]},
+          2
+        ]
+      }
+  }},
+  // Order by myScore so best matches appear first
+  { $sort: { myScore: -1 } },
+  // Restrict output to the 5 strongest candidates
+  { $limit: 5 },
+  // Return only fields needed for comparison/reporting
+  { $project: {
+      _id: 0,
+      name: 1,
+      propertyType: "$property_type",
+      location: "$address.market",
+      country: "$address.country",
+      bedrooms: 1,
+      price: 1,
+      cleanlinessScore: "$review_scores.review_scores_cleanliness",
+      locationScore: "$review_scores.review_scores_location",
+      valueScore: "$review_scores.review_scores_value",
+      myScore: 1
+  }}
+])
+
+[][][][][]][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]
+Question 3 Pipeline 1: Split embedded reviews into standalone review documents
+
+db.listingsAndReviews.aggregate([
+  { $unwind: "$reviews" },
+  { $addFields: { "reviews.listing_id": "$_id" } },
+  { $replaceRoot: { newRoot: "$reviews" } },
+  { $out: "reviews" }
+])
+
+[][][][][]][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]
+Question 3 Pipeline 2: Remove review arrays from listing docs after normalisation
+
+// $unset removes the embedded field and $merge writes the updated version back
+db.listingsAndReviews.aggregate([
+  { $unset: "reviews" },
+  { $merge: { into: "listingsAndReviews", whenMatched: "replace" } }
+])
+
+[][][][][]][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]
+Question 3 Pipeline 3: Rebuild a listing style document by joining reviews via listing_id
+
+db.listingsAndReviews.aggregate([
+  { $limit: 1 },
+  { $lookup: {
+      from: "reviews",
+      localField: "_id",
+      foreignField: "listing_id",
+      as: "reviews"
+  }}
+])
